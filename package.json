@@ -2,7 +2,7 @@
   "name": "abcjs-vscode",
   "displayName": "abcjs vscode",
   "description": "ABC music notation editor, using abcjs library",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "publisher": "alensiljak",
   "author": {
     "name": "Alen Šiljak"
@@ -24,7 +24,8 @@
     "commands": [
       {
         "command": "abcjs-vscode.showPreview",
-        "title": "abcjs-vscode: Show Preview"
+        "title": "abcjs-vscode: Show Preview",
+        "icon": "$(open-preview)"
       },
       {
         "command": "abcjs-vscode.exportHtml",
@@ -39,6 +40,15 @@
         "title": "abcjs-vscode: Print Preview"
       }
     ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "abcjs-vscode.showPreview",
+          "group": "navigation",
+          "when": "resourceLangId == abc"
+        }
+      ]
+    },
     "languages": [
       {
         "id": "abc",
@@ -246,5 +256,10 @@
     "glob": "^13.0.3",
     "mocha": "^11.0.0",
     "typescript": "^6.0.0"
+  },
+  "allowScripts": {
+    "@vscode/vsce-sign@2.0.9": true,
+    "esbuild@0.28.0": true,
+    "keytar@7.9.0": true
   }
 }
