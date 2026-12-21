@@ -14,10 +14,6 @@ let outputChannel: vscode.OutputChannel;
 let svgHandler: Function; // the function that receives the SVG
 let _context: vscode.ExtensionContext;
 
-// Track the last click for double-click detection
-let lastClickedStart: number = -1;
-let lastClickedEnd: number = -1;
-
 /**
  * @param {vscode.ExtensionContext} context
  */
@@ -135,14 +131,34 @@ async function requestSvgExport() {
 
 function initializePanel(context: vscode.ExtensionContext) {
   panel = createPanel(context);
+  // Each panel owns its click history, even if two panels show the same document.
+  let lastClick: {
+    document: vscode.TextDocument;
+    version: number;
+    start: number;
+    end: number;
+  } | undefined;
 
   // Receiving messages from the Viewer.
   panel.webview.onDidReceiveMessage((message) => {
     switch (message.name) {
-      case 'click':
-        // Handle single click or double click on the same note
-        handleClick(message.startChar, message.endChar);
+      case 'click': {
+        const editor = getEditor();
+        if (!editor || editor.document.isClosed) {
+          lastClick = undefined;
+          break;
+        }
+
+        const { document } = editor;
+        const { startChar: start, endChar: end } = message;
+        const doubleClick = lastClick?.document === document &&
+          lastClick.version === document.version &&
+          lastClick.start === start && lastClick.end === end;
+
+        lastClick = doubleClick ? undefined : { document, version: document.version, start, end };
+        selectNote(editor, start, end, doubleClick);
         break;
+      }
 
       case 'svgExport':
         const svg = message.content;
@@ -212,7 +228,9 @@ function exportSvg(svg: string) {
 function getCurrentEditorContent(): string {
   const editor = getEditor();
 
-  const editorContent = getNormalizedEditorContent(editor);
+  // This content is embedded into a JS template literal in the webview HTML,
+  // so backslashes must be doubled to survive that re-parsing.
+  const editorContent = getNormalizedEditorContent(editor, true);
   return editorContent;
 }
 
@@ -296,7 +314,11 @@ function readConfiguration(): object {
     tablature: tablature,
     // Transposition
     visualTranspose: configuration.get('transposition.visualTranspose'),
-    showTransposedSource: configuration.get('transposition.showTransposedSource')
+    showTransposedSource: configuration.get('transposition.showTransposedSource'),
+    // Audio
+    audioEnabled: configuration.get('audio.enabled'),
+    audioCursorColor: configuration.get('audio.cursorColor'),
+    audioHighlightColor: configuration.get('audio.highlightColor')
   };
   return options;
 }
@@ -347,6 +369,8 @@ async function getHtml(context: vscode.ExtensionContext, fileName: string) {
   html = html.replace('{editorContent}', editorContent);
   html = html.replace('${fileName}', fileName);
   html = html.replace('${title}', fileName);
+  const configJson = JSON.stringify(readConfiguration()).replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+  html = html.replace('{extensionConfiguration}', configJson);
 
   return html;
 }
@@ -360,71 +384,29 @@ function getEditor() {
   return editor;
 }
 
-/**
- * Select the code in the editor between the given locations. Used on sheet click.
- * @param {Number} start
- * @param {Number} end
- */
-function select(start: number, end: number) {
-  const editor = getEditor();
-
-  //editor.document.offsetAt()
+function selectNote(editor: vscode.TextEditor, start: number, end: number, focus: boolean) {
   const startPos = editor.document.positionAt(start);
-  const endPos = editor.document.positionAt(end);
-  //outputChannel.appendLine(`positions: ${startPos}, ${endPos}`)
-
-  // vscode.commands.executeCommand("cursorMove", {
-  //   to: "down",
-  //   by: "wrappedLine",
-  //   select: true,
-  //   value: 1
-  // });
-
+  const endPos = focus ? startPos : editor.document.positionAt(end);
   editor.selection = new vscode.Selection(startPos, endPos);
   editor.revealRange(editor.selection);
-}
-
-/**
- * Handle note click - single click selects text, double click on same note focuses for editing.
- * @param {Number} start
- * @param {Number} end
- */
-function handleClick(start: number, end: number) {
-  // Check double-click
-  if (start === lastClickedStart && end === lastClickedEnd) {
-    focus(start);
-  } else {
-    select(start, end);
+  if (focus) {
+    void vscode.window.showTextDocument(editor.document, editor.viewColumn);
   }
-
-  // Update the last clicked position
-  lastClickedStart = start;
-  lastClickedEnd = end;
 }
 
-/**
- * Focus on the start of selected text for editing.
- * @param {Number} start
- */
-function focus(start: number) {
-  const editor = getEditor();
-
-  const startPos = editor.document.positionAt(start);
-
-  editor.selection  = new vscode.Selection(startPos, startPos);
-  editor.revealRange(editor.selection);
-  vscode.window.showTextDocument(editor.document, editor.viewColumn);
-}
-
-function getNormalizedEditorContent(editor?: vscode.TextEditor) {
+function getNormalizedEditorContent(editor?: vscode.TextEditor, escapeBackslash = false) {
   if (!editor) {
     return '';
   }
 
   let content = editor.document.getText();
 
-  // escape the \
-  content = content.replaceAll('\\', '\\\\');
+  // Only needed when the content is embedded into a JS template literal
+  // (see getCurrentEditorContent). The postMessage path uses structured
+  // cloning, so doubling here would leak literal backslashes into abcjs.
+  if (escapeBackslash) {
+    content = content.replaceAll('\\', '\\\\');
+  }
 
   if (editor.document.eol === vscode.EndOfLine.CRLF) {
     content = content.replace(/\r\n/g, '\n');
