@@ -160,7 +160,7 @@
             "type": "boolean",
             "default": false,
             "scope": "resource",
-            "description": "Play the selected note"
+            "markdownDescription": "Play notes when clicked in the preview. Requires `#abcjs-vscode.audio.enabled#`."
           }
         }
       }
