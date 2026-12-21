@@ -8,6 +8,17 @@ import path = require('path');
 // The module 'vscode' contains the VS Code extensibility API
 import * as os from 'os';
 import { pathToFileURL } from 'url';
+import { moveNote, previewRange } from './drag';
+
+let previewDocument: vscode.TextDocument | undefined;
+let previewVersion: number;
+let previewId = 0;
+
+function trackPreview(editor?: vscode.TextEditor) {
+  previewDocument = editor?.document;
+  previewVersion = previewDocument?.version ?? -1;
+  return ++previewId;
+}
 
 let panel: WebviewPanel;
 let outputChannel: vscode.OutputChannel;
@@ -136,12 +147,11 @@ function initializePanel(context: vscode.ExtensionContext) {
   panel.webview.onDidReceiveMessage((message) => {
     switch (message.name) {
       case 'click':
-        // Select the character in the editor.
         select(message.startChar, message.endChar);
+        break;
 
       case 'textUpdate':
-        // Update the editor with new content.
-        updateEditorContent(message.content, message.startChar, message.endChar);
+        updateEditorContent(message);
         break;
 
       case 'svgExport':
@@ -165,7 +175,7 @@ function initializePanel(context: vscode.ExtensionContext) {
 async function showPreview(context: vscode.ExtensionContext) {
   initializePanel(context);
 
-  panel.webview.html = await getHtml(context, getFileNameFromEditor());
+  panel.webview.html = await getHtml(context);
 }
 
 /**
@@ -305,7 +315,7 @@ function readConfiguration(): object {
     dragColor: configuration.get('dragToEdit.dragColor'),
     selectTypes: configuration.get('dragToEdit.enabled')
       ? configuration.get('dragToEdit.selectTypes')
-      : false,
+      : undefined,
     // Audio
     audioEnabled: configuration.get('audio.enabled'),
     audioCursorColor: configuration.get('audio.cursorColor'),
@@ -327,7 +337,8 @@ async function updatePreview(
     throw new Error('No preview panel found!');
   }
 
-  const language = eventArgs.document.languageId;
+  if (eventArgs.document !== editor.document) { return; }
+  const language = editor.document.languageId;
 
   // plaintext is for unsaved files.
   if (language !== 'abc' && language !== 'plaintext') {
@@ -339,6 +350,7 @@ async function updatePreview(
 
   await panel.webview.postMessage({
     command: 'contentChange',
+    previewId: trackPreview(editor),
     content: editorContent,
   });
 
@@ -347,21 +359,19 @@ async function updatePreview(
 
 /**
  * Generate the Preview HTML.
- * @param {String} editorContent
  */
-async function getHtml(context: vscode.ExtensionContext, fileName: string) {
-  const editorContent = getCurrentEditorContent();
-
+async function getHtml(context: vscode.ExtensionContext) {
   const filePath = path.join(context.extensionPath, 'res', 'viewer.html');
   //const filePath = panel.webview.asWebviewUri(onDiskPath);
   let html = await loadFileContent(filePath);
 
-  // replace variables
-  html = html.replace('{editorContent}', editorContent);
-  html = html.replace('${fileName}', fileName);
-  html = html.replace('${title}', fileName);
-  const configJson = JSON.stringify(readConfiguration()).replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
-  html = html.replace('{extensionConfiguration}', configJson);
+  const editor = getEditor();
+  const data = JSON.stringify({
+    content: getNormalizedEditorContent(editor),
+    options: readConfiguration(),
+    previewId: trackPreview(editor),
+  }).replace(/</g, '\\u003c');
+  html = html.replace('{previewData}', () => data);
 
   return html;
 }
@@ -383,19 +393,12 @@ function getEditor() {
 function select(start: number, end: number) {
   const editor = getEditor();
 
-  //editor.document.offsetAt()
-  const startPos = editor.document.positionAt(start);
-  const endPos = editor.document.positionAt(end);
-  //outputChannel.appendLine(`positions: ${startPos}, ${endPos}`)
-
-  // vscode.commands.executeCommand("cursorMove", {
-  //   to: "down",
-  //   by: "wrappedLine",
-  //   select: true,
-  //   value: 1
-  // });
-
-  editor.selection = new vscode.Selection(startPos, endPos);
+  if (!editor || editor.document !== previewDocument) { return; }
+  const range = previewRange(editor.document.getText(), start, end);
+  if (!range) { return; }
+  editor.selection = new vscode.Selection(
+    editor.document.positionAt(range.from), editor.document.positionAt(range.to)
+  );
   editor.revealRange(editor.selection);
 }
 
@@ -420,27 +423,27 @@ function getNormalizedEditorContent(editor?: vscode.TextEditor, escapeBackslash 
   return content;
 }
 
-/**
- * Update the editor content between the given locations with new content.
- * @param {string} newContent
- * @param {Number} start
- * @param {Number} end
- */
-function updateEditorContent(newContent: string, start: number, end: number) {
+function updateEditorContent(message: {
+  previewId: number; startChar: number; endChar: number; step: number;
+}) {
   const editor = getEditor();
-  if (!editor) {
+  if (!editor || editor.document !== previewDocument ||
+      message.previewId !== previewId || editor.document.version !== previewVersion) {
     return;
   }
+  const document = editor.document;
+  const config = vscode.workspace.getConfiguration('abcjs-vscode', document.uri);
+  if (config.get('dragToEdit.enabled') !== true) { return; }
 
-  // Unescape the \\
-  const unescapedContent = newContent.replaceAll('\\\\', '\\');
-  const startPos = editor.document.positionAt(start);
-  const endPos = editor.document.positionAt(end);
+  const text = document.getText();
+  const range = previewRange(text, message.startChar, message.endChar);
+  if (!range) { return; }
+  const change = moveNote(text.slice(range.from, range.to), message.step);
+  if (!change) { return; }
 
-  const fullRange = new vscode.Range(startPos, endPos);
-  editor.edit((editBuilder) => {
-    editBuilder.replace(fullRange, unescapedContent);
-  });
+  const start = range.from + change.offset;
+  const pitch = new vscode.Range(document.positionAt(start), document.positionAt(start + change.length));
+  void editor.edit(builder => builder.replace(pitch, change.note));
 }
 
 function createPanel(context: vscode.ExtensionContext): WebviewPanel {
